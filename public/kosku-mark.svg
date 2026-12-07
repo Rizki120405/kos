@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">KosKu</title>
+  <rect width="64" height="64" rx="18" fill="#047857"/>
+  <path d="M12 30 32 14l20 16v20a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2Z" fill="#fff9f1"/>
+  <path d="M8 31 32 11l24 20" fill="none" stroke="#38251a" stroke-linecap="round" stroke-linejoin="round" stroke-width="5"/>
+  <path d="M25 52V37a7 7 0 0 1 14 0v15M18 34h7v7h-7zm21 0h7v7h-7z" fill="#047857"/>
+</svg>
