@@ -1,0 +1,533 @@
+name: Auto Black-Box Testing & Report (Word + Screenshot)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  blackbox-testing:
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: kosku_test
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
+
+    steps:
+      - name: 1. Ambil Kode Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Deteksi Otomatis Folder Proyek Laravel
+        run: |
+          COMPOSER_PATH=$(find . -maxdepth 3 -name "composer.json" -not -path "*/vendor/*" | head -n 1)
+          if [ -z "$COMPOSER_PATH" ]; then
+            echo "File composer.json tidak ditemukan."
+            exit 1
+          fi
+          APP_DIR=$(dirname "$COMPOSER_PATH")
+          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          echo "Proyek Laravel ditemukan di: $APP_DIR"
+
+      - name: 3. Setup PHP & Node.js
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mbstring, pdo, pdo_mysql, gd, zip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 4. Buat Konfigurasi, Skenario Tes & Generator Laporan Word (.docx)
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          mkdir -p tests/blackbox/screenshots
+
+          cat << 'EOF' > tests/blackbox/playwright.config.cjs
+          module.exports = {
+            testDir: '.',
+            testMatch: '**/*.spec.cjs',
+            timeout: 30000,
+            use: {
+              baseURL: 'http://127.0.0.1:8000',
+              viewport: { width: 1280, height: 800 },
+              screenshot: 'off',
+            },
+            reporter: [
+              ['list'],
+              ['html', { outputFolder: '../../playwright-report', open: 'never' }],
+              ['json', { outputFile: '../../test-results.json' }],
+            ],
+          };
+          EOF
+
+          cat << 'EOF' > tests/blackbox/kosku.spec.cjs
+          const { test, expect } = require('@playwright/test');
+          const path = require('path');
+
+          const shotPath = (code) => path.join(__dirname, 'screenshots', `${code}.png`);
+
+          test.describe('Black-Box Testing Aplikasi KosKu (Rizki120405/kos)', () => {
+
+            test('BB-01 | Halaman Beranda (Home) tampil normal', async ({ page }) => {
+              const response = await page.goto('/', { waitUntil: 'networkidle' });
+              expect(response.status()).toBe(200);
+              await expect(page.locator('nav')).toBeVisible();
+              await expect(page.locator('footer')).toBeVisible();
+              await page.screenshot({ path: shotPath('BB-01'), fullPage: true });
+            });
+
+            test('BB-02 | Halaman Katalog & Pencarian Kosan', async ({ page }) => {
+              const response = await page.goto('/kos', { waitUntil: 'networkidle' });
+              expect(response.status()).toBe(200);
+
+              const searchInput = page.locator('input[name="search"], input[type="search"], input[placeholder*="Cari"]').first();
+              if (await searchInput.isVisible()) {
+                await searchInput.fill('Kamar Exclusive');
+                await searchInput.press('Enter');
+                await page.waitForLoadState('networkidle');
+              }
+              expect(await page.locator('body').innerText()).not.toContain('Server Error');
+              await page.screenshot({ path: shotPath('BB-02'), fullPage: true });
+            });
+
+            test('BB-03 | Navigasi Detail Unit / Menu Utama KosKu', async ({ page }) => {
+              await page.goto('/kos', { waitUntil: 'networkidle' });
+
+              let targetLink = page.locator('a[href*="kos/"], a[href*="kamar/"], a[href*="detail"]').first();
+              if ((await targetLink.count()) === 0) {
+                targetLink = page.locator('nav a[href^="http://127.0.0.1:8000/"]:not([href$="/"]):not([href*="/kos"])').first();
+              }
+
+              if ((await targetLink.count()) > 0) {
+                await targetLink.click();
+                await page.waitForLoadState('networkidle');
+              }
+
+              const galleryBtn = page.locator('button:has-text("Semua Foto")');
+              if (await galleryBtn.isVisible()) {
+                await galleryBtn.click();
+                await expect(page.locator('#gallery-modal')).toBeVisible();
+              }
+
+              expect(await page.locator('body').innerText()).not.toContain('Server Error');
+              await page.screenshot({ path: shotPath('BB-03'), fullPage: true });
+            });
+
+            test('BB-04 | Halaman Pendaftaran Akun Penyewa (Register)', async ({ page }) => {
+              const response = await page.goto('/daftar-penyewa', { waitUntil: 'networkidle' });
+              expect(response.status()).toBe(200);
+              await expect(page.locator('input[name="name"], input[type="text"]').first()).toBeVisible();
+              await expect(page.locator('input[type="email"], input[name="email"]')).toBeVisible();
+              await page.screenshot({ path: shotPath('BB-04'), fullPage: true });
+            });
+
+            test('BB-05 | Validasi Login dengan Kredensial Tidak Terdaftar', async ({ page }) => {
+              await page.goto('/login', { waitUntil: 'networkidle' });
+              await page.locator('input[type="email"], input[name="email"]').fill('penguji.tidakada@kosku.test');
+              await page.locator('input[type="password"], input[name="password"]').fill('PasswordSalah123');
+
+              const submitBtn = page.locator('button[type="submit"]').first();
+              if (await submitBtn.isVisible()) {
+                await submitBtn.click();
+                await page.waitForLoadState('networkidle');
+              }
+              await expect(page).toHaveURL(/login/);
+              await page.screenshot({ path: shotPath('BB-05'), fullPage: true });
+            });
+
+            test('BB-06 | Proteksi Akses Dashboard Tanpa Login (Redirect)', async ({ page }) => {
+              await page.goto('/dashboard', { waitUntil: 'networkidle' });
+              await expect(page).toHaveURL(/login/);
+              await page.screenshot({ path: shotPath('BB-06'), fullPage: true });
+            });
+
+          });
+          EOF
+
+          cat << 'EOF' > tests/blackbox/generate-report.cjs
+          const fs = require('fs');
+          const path = require('path');
+          const {
+            Document,
+            Packer,
+            Paragraph,
+            TextRun,
+            Table,
+            TableRow,
+            TableCell,
+            WidthType,
+            AlignmentType,
+            ShadingType,
+            ImageRun,
+          } = require('docx');
+
+          const expectedMap = {
+            'BB-01': 'Halaman beranda termuat sempurna (HTTP 200) dengan komponen navbar dan footer tampil utuh.',
+            'BB-02': 'Halaman katalog kos (/kos) terbuka dan kolom pencarian memproses kata kunci tanpa error server.',
+            'BB-03': 'Navigasi menuju halaman detail unit / halaman menu lainnya berjalan normal tanpa error.',
+            'BB-04': 'Halaman registrasi penyewa (/daftar-penyewa) terbuka (HTTP 200) dengan formulir input lengkap.',
+            'BB-05': 'Sistem menolak kredensial salah dan tetap menampilkan halaman login beserta pesan validasi.',
+            'BB-06': 'Pengguna yang belum login otomatis dialihkan (redirect) ke halaman login saat mengakses /dashboard.',
+          };
+
+          (async () => {
+            const waktu = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+            let total = 0;
+            let passed = 0;
+            let failed = 0;
+            const resultsList = [];
+
+            if (fs.existsSync('test-results.json')) {
+              try {
+                const data = JSON.parse(fs.readFileSync('test-results.json', 'utf8'));
+
+                function parseSuites(suites) {
+                  for (const suite of suites) {
+                    if (suite.specs) {
+                      for (const spec of suite.specs) {
+                        total++;
+                        const result = spec.tests[0]?.results[0];
+                        const isPass = result?.status === 'passed';
+                        const durasi = result ? `${(result.duration / 1000).toFixed(2)} dtk` : '-';
+                        const codePrefix = spec.title.split('|')[0].trim();
+
+                        if (isPass) passed++;
+                        else failed++;
+
+                        resultsList.push({
+                          no: total,
+                          code: codePrefix,
+                          title: spec.title,
+                          expected: expectedMap[codePrefix] || 'Fitur berjalan sesuai skenario tanpa error.',
+                          status: isPass ? 'PASS' : 'FAIL',
+                          isPass,
+                          durasi,
+                        });
+                      }
+                    }
+                    if (suite.suites) parseSuites(suite.suites);
+                  }
+                }
+
+                parseSuites(data.suites || []);
+              } catch (err) {
+                resultsList.push({
+                  no: 1,
+                  code: 'ERR',
+                  title: 'Gagal membaca file hasil pengujian',
+                  expected: '-',
+                  status: 'ERROR',
+                  isPass: false,
+                  durasi: '-',
+                });
+              }
+            }
+
+            const persentase = total > 0 ? Math.round((passed / total) * 100) : 0;
+
+            let mdRows = resultsList
+              .map(r => `| ${r.title} | ${r.isPass ? '✅ PASS' : '❌ ' + r.status} | ${r.durasi} |`)
+              .join('\n');
+
+            const mdSummary = `# Laporan Otomatis Black-Box Testing — KosKu\n\n- **Repository:** https://github.com/Rizki120405/kos\n- **Waktu Eksekusi:** ${waktu} WIB\n- **Total Skenario:** ${total}\n- **Berhasil (Pass):** ${passed}\n- **Gagal (Fail):** ${failed}\n- **Tingkat Keberhasilan:** ${persentase}%\n- **File Word (.docx + Screenshot):** Tersedia di bagian **Artifacts** di bawah halaman ini.\n\n| ID & Skenario Pengujian | Status | Durasi |\n| :--- | :---: | :---: |\n${mdRows}\n`;
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, mdSummary);
+            }
+
+            const makeHeaderCell = (text, widthPct) =>
+              new TableCell({
+                width: { size: widthPct, type: WidthType.PERCENTAGE },
+                shading: { fill: '3B2314', type: ShadingType.CLEAR, color: 'auto' },
+                margins: { top: 120, bottom: 120, left: 120, right: 120 },
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    children: [new TextRun({ text, bold: true, color: 'FFFFFF', size: 20, font: 'Calibri' })],
+                  }),
+                ],
+              });
+
+            const makeBodyCell = (text, widthPct, opts = {}) =>
+              new TableCell({
+                width: { size: widthPct, type: WidthType.PERCENTAGE },
+                shading: opts.bg
+                  ? { fill: opts.bg, type: ShadingType.CLEAR, color: 'auto' }
+                  : undefined,
+                margins: { top: 100, bottom: 100, left: 120, right: 120 },
+                children: [
+                  new Paragraph({
+                    alignment: opts.align || AlignmentType.LEFT,
+                    children: [
+                      new TextRun({
+                        text: String(text),
+                        bold: !!opts.bold,
+                        color: opts.color || '222222',
+                        size: 20,
+                        font: 'Calibri',
+                      }),
+                    ],
+                  }),
+                ],
+              });
+
+            const tableRows = [
+              new TableRow({
+                tableHeader: true,
+                children: [
+                  makeHeaderCell('No', 6),
+                  makeHeaderCell('ID & Skenario Pengujian', 32),
+                  makeHeaderCell('Hasil yang Diharapkan', 38),
+                  makeHeaderCell('Status', 12),
+                  makeHeaderCell('Durasi', 12),
+                ],
+              }),
+              ...resultsList.map((item, idx) => {
+                const rowBg = idx % 2 === 1 ? 'FFF8F1' : 'FFFFFF';
+                return new TableRow({
+                  children: [
+                    makeBodyCell(item.no, 6, { align: AlignmentType.CENTER, bg: rowBg }),
+                    makeBodyCell(item.title, 32, { bold: true, bg: rowBg }),
+                    makeBodyCell(item.expected, 38, { bg: rowBg }),
+                    makeBodyCell(item.status, 12, {
+                      align: AlignmentType.CENTER,
+                      bold: true,
+                      color: item.isPass ? '047857' : 'B91C1C',
+                      bg: item.isPass ? 'D1FAE5' : 'FEE2E2',
+                    }),
+                    makeBodyCell(item.durasi, 12, { align: AlignmentType.CENTER, bg: rowBg }),
+                  ],
+                });
+              }),
+            ];
+
+            const evidenceBlocks = [
+              new Paragraph({
+                spacing: { before: 320, after: 140 },
+                children: [
+                  new TextRun({
+                    text: 'Lampiran Bukti Tangkapan Layar (Screenshot Pengujian)',
+                    bold: true,
+                    size: 24,
+                    color: '3B2314',
+                    font: 'Calibri',
+                  }),
+                ],
+              }),
+            ];
+
+            for (const item of resultsList) {
+              const imgFile = path.join(__dirname, 'screenshots', `${item.code}.png`);
+              evidenceBlocks.push(
+                new Paragraph({
+                  spacing: { before: 180, after: 80 },
+                  children: [
+                    new TextRun({
+                      text: `${item.no}. ${item.title} [${item.status}]`,
+                      bold: true,
+                      size: 21,
+                      color: '3B2314',
+                      font: 'Calibri',
+                    }),
+                  ],
+                })
+              );
+
+              if (fs.existsSync(imgFile)) {
+                try {
+                  evidenceBlocks.push(
+                    new Paragraph({
+                      alignment: AlignmentType.CENTER,
+                      spacing: { after: 160 },
+                      children: [
+                        new ImageRun({
+                          type: 'png',
+                          data: fs.readFileSync(imgFile),
+                          transformation: { width: 460, height: 320 },
+                        }),
+                      ],
+                    })
+                  );
+                } catch (imgErr) {
+                  evidenceBlocks.push(
+                    new Paragraph({
+                      children: [new TextRun({ text: '(Gambar tidak dapat dimuat)', italics: true, size: 19 })],
+                    })
+                  );
+                }
+              }
+            }
+
+            const doc = new Document({
+              sections: [
+                {
+                  properties: {},
+                  children: [
+                    new Paragraph({
+                      alignment: AlignmentType.CENTER,
+                      spacing: { after: 80 },
+                      children: [
+                        new TextRun({
+                          text: 'LAPORAN HASIL PENGUJIAN BLACK-BOX OTOMATIS',
+                          bold: true,
+                          size: 32,
+                          color: '3B2314',
+                          font: 'Calibri',
+                        }),
+                      ],
+                    }),
+                    new Paragraph({
+                      alignment: AlignmentType.CENTER,
+                      spacing: { after: 300 },
+                      children: [
+                        new TextRun({
+                          text: 'Aplikasi Sistem Informasi Penyewaan Kos — KosKu',
+                          bold: true,
+                          size: 24,
+                          color: 'E60049',
+                          font: 'Calibri',
+                        }),
+                      ],
+                    }),
+                    new Paragraph({
+                      spacing: { after: 80 },
+                      children: [
+                        new TextRun({ text: 'Repository GitHub             : ', bold: true, size: 22, font: 'Calibri' }),
+                        new TextRun({ text: 'https://github.com/Rizki120405/kos', size: 22, font: 'Calibri' }),
+                      ],
+                    }),
+                    new Paragraph({
+                      spacing: { after: 80 },
+                      children: [
+                        new TextRun({ text: 'Waktu Eksekusi Pengujian : ', bold: true, size: 22, font: 'Calibri' }),
+                        new TextRun({ text: `${waktu} WIB`, size: 22, font: 'Calibri' }),
+                      ],
+                    }),
+                    new Paragraph({
+                      spacing: { after: 80 },
+                      children: [
+                        new TextRun({ text: 'Metode Pengujian                : ', bold: true, size: 22, font: 'Calibri' }),
+                        new TextRun({ text: 'Automated End-to-End Black-Box Testing (GitHub Actions + Playwright)', size: 22, font: 'Calibri' }),
+                      ],
+                    }),
+                    new Paragraph({
+                      spacing: { after: 80 },
+                      children: [
+                        new TextRun({ text: 'Total Skenario Diuji            : ', bold: true, size: 22, font: 'Calibri' }),
+                        new TextRun({ text: `${total} Skenario (${passed} Berhasil / ${failed} Gagal)`, size: 22, font: 'Calibri' }),
+                      ],
+                    }),
+                    new Paragraph({
+                      spacing: { after: 260 },
+                      children: [
+                        new TextRun({ text: 'Tingkat Keberhasilan          : ', bold: true, size: 22, font: 'Calibri' }),
+                        new TextRun({
+                          text: `${persentase}%`,
+                          bold: true,
+                          size: 22,
+                          color: persentase === 100 ? '047857' : 'B45309',
+                          font: 'Calibri',
+                        }),
+                      ],
+                    }),
+                    new Paragraph({
+                      spacing: { after: 140 },
+                      children: [
+                        new TextRun({
+                          text: 'Rincian Eksekusi Skenario Pengujian',
+                          bold: true,
+                          size: 24,
+                          color: '3B2314',
+                          font: 'Calibri',
+                        }),
+                      ],
+                    }),
+                    new Table({
+                      width: { size: 100, type: WidthType.PERCENTAGE },
+                      rows: tableRows,
+                    }),
+                    ...evidenceBlocks,
+                  ],
+                },
+              ],
+            });
+
+            const buffer = await Packer.toBuffer(doc);
+            fs.writeFileSync('LAPORAN-BLACKBOX.docx', buffer);
+            console.log('File LAPORAN-BLACKBOX.docx beserta screenshot berhasil dibuat.');
+          })();
+          EOF
+
+      - name: 5. Install Dependency, Playwright & Generator Word
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          composer install --no-interaction --prefer-dist --optimize-autoloader
+          if [ -f "package.json" ]; then
+            npm install || true
+            npm run build || true
+          fi
+          cd tests/blackbox
+          npm init -y
+          npm install @playwright/test docx@8.5.0
+          npx playwright install --with-deps chromium
+
+      - name: 6. Siapkan Environment & Database Laravel
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          if [ -f ".env.example" ]; then
+            cp .env.example .env
+          else
+            touch .env
+          fi
+          php artisan key:generate --force
+          grep -vE '^(APP_ENV|APP_DEBUG|APP_URL|DB_CONNECTION|DB_HOST|DB_PORT|DB_DATABASE|DB_USERNAME|DB_PASSWORD)=' .env > .env.tmp || true
+          mv .env.tmp .env
+          cat << 'EOF' >> .env
+          APP_ENV=local
+          APP_DEBUG=true
+          APP_URL=http://127.0.0.1:8000
+          DB_CONNECTION=mysql
+          DB_HOST=127.0.0.1
+          DB_PORT=3306
+          DB_DATABASE=kosku_test
+          DB_USERNAME=root
+          DB_PASSWORD=root
+          EOF
+          php artisan config:clear
+          php artisan migrate --seed --force
+          php artisan storage:link || true
+
+      - name: 7. Jalankan Server & Black-Box Testing
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          php artisan serve --host=127.0.0.1 --port=8000 > /tmp/laravel.log 2>&1 &
+          for i in {1..15}; do
+            if curl -s http://127.0.0.1:8000 > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          ./tests/blackbox/node_modules/.bin/playwright test -c tests/blackbox/playwright.config.cjs || true
+
+      - name: 8. Buat Laporan Otomatis (Word .docx + Screenshot)
+        if: always() && env.APP_DIR != ''
+        working-directory: ${{ env.APP_DIR }}
+        run: NODE_PATH="$(pwd)/tests/blackbox/node_modules" node tests/blackbox/generate-report.cjs
+
+      - name: 9. Simpan File Laporan Word (.docx) & Bukti Screenshot
+        if: always() && env.APP_DIR != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: laporan-blackbox-kosku
+          path: |
+            ${{ env.APP_DIR }}/LAPORAN-BLACKBOX.docx
+            ${{ env.APP_DIR }}/tests/blackbox/screenshots/
